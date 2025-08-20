@@ -1,0 +1,341 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// Single-file React component
+// Features
+// - Upload jewellery photo (PNG/JPG/WebP)
+// - Choose output quality: 1K, 2K, 3K, 4K (long edge in pixels: 1024/2048/3072/4096)
+// - Pick output format (PNG/JPG/WebP) and compression quality (for JPG/WebP)
+// - Optional: prevent upscaling if source is smaller
+// - Live preview + metadata
+// - Download button exports an optimized file
+// Styling uses TailwindCSS utility classes (no external UI libs required)
+
+const RES_MAP = {
+  "1K": 1024,
+  "2K": 2048,
+  "3K": 3072,
+  "4K": 4096,
+};
+
+export default function JewelleryQualityTool() {
+  const [file, setFile] = useState<File | null>(null);
+  const [imgURL, setImgURL] = useState<string | null>(null);
+  const [imgBitmap, setImgBitmap] = useState<ImageBitmap | null>(null);
+  const [imgNatural, setImgNatural] = useState<{ w: number; h: number } | null>(null);
+
+  const [selectedK, setSelectedK] = useState<keyof typeof RES_MAP>("2K");
+  const [format, setFormat] = useState<"png" | "jpeg" | "webp">("png");
+  const [jpegQuality, setJpegQuality] = useState<number>(0.9);
+  const [preventUpscale, setPreventUpscale] = useState<boolean>(false);
+  const [bgColor, setBgColor] = useState<string>("#ffffff");
+  const [transparentBG, setTransparentBG] = useState<boolean>(true);
+
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Clean up object URLs
+  useEffect(() => {
+    return () => {
+      if (imgURL) URL.revokeObjectURL(imgURL);
+    };
+  }, [imgURL]);
+
+  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setFile(f);
+    const url = URL.createObjectURL(f);
+    setImgURL(url);
+    try {
+      const bitmap = await createImageBitmap(f);
+      setImgBitmap(bitmap);
+      setImgNatural({ w: bitmap.width, h: bitmap.height });
+    } catch (err) {
+      console.error("Failed to decode image", err);
+    }
+  }
+
+  const targetDims = useMemo(() => {
+    if (!imgNatural) return null;
+    const longEdge = RES_MAP[selectedK];
+    const { w, h } = imgNatural;
+    const srcLong = Math.max(w, h);
+    const scale = preventUpscale && srcLong < longEdge ? 1 : longEdge / srcLong;
+    return {
+      w: Math.round(w * scale),
+      h: Math.round(h * scale),
+      scale,
+    };
+  }, [imgNatural, selectedK, preventUpscale]);
+
+  // Draw preview at a reasonable size (fit into box), not full export size
+  useEffect(() => {
+    const c = previewCanvasRef.current;
+    if (!c || !imgBitmap || !imgNatural) return;
+
+    // Fit into preview box ~ 560px max long edge
+    const PREVIEW_LONG = 560;
+    const srcLong = Math.max(imgNatural.w, imgNatural.h);
+    const pScale = PREVIEW_LONG / srcLong;
+    const pw = Math.round(imgNatural.w * pScale);
+    const ph = Math.round(imgNatural.h * pScale);
+
+    c.width = pw;
+    c.height = ph;
+
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+
+    // Background
+    if (transparentBG && (format === "png" || format === "webp")) {
+      ctx.clearRect(0, 0, pw, ph);
+    } else {
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(0, 0, pw, ph);
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(imgBitmap, 0, 0, pw, ph);
+  }, [imgBitmap, imgNatural, bgColor, transparentBG, format]);
+
+  async function handleDownload() {
+    if (!imgBitmap || !imgNatural) return;
+
+    const dims = targetDims ?? { w: imgNatural.w, h: imgNatural.h };
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, dims.w);
+    canvas.height = Math.max(1, dims.h);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    if (transparentBG && (format === "png" || format === "webp")) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(imgBitmap, 0, 0, canvas.width, canvas.height);
+
+    const mime =
+      format === "png"
+        ? "image/png"
+        : format === "jpeg"
+        ? "image/jpeg"
+        : "image/webp";
+
+    const quality = format === "png" ? undefined : jpegQuality;
+
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const a = document.createElement("a");
+        const dlURL = URL.createObjectURL(blob);
+        a.href = dlURL;
+        const base = file?.name?.replace(/\.[^.]+$/, "") || "jewellery";
+        a.download = `${base}_${selectedK}.${format === "jpeg" ? "jpg" : format}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(dlURL);
+      },
+      mime,
+      quality
+    );
+  }
+
+  function reset() {
+    setFile(null);
+    setImgURL(null);
+    setImgBitmap(null);
+    setImgNatural(null);
+  }
+
+  return (
+    <div className="min-h-screen w-full bg-slate-50 text-slate-900">
+      <div className="max-w-6xl mx-auto p-6">
+        <header className="mb-6">
+          <h1 className="text-2xl font-semibold">Jewellery Image Quality Tool</h1>
+          <p className="text-sm text-slate-600 mt-1">
+            Upload a product photo and export at 1K/2K/3K/4K with your preferred format.
+          </p>
+        </header>
+
+        {/* Uploader & Controls */}
+        <div className="grid gap-6 md:grid-cols-2">
+          <section className="bg-white rounded-2xl shadow p-5">
+            <h2 className="font-medium mb-3">1) Upload</h2>
+            {!imgURL ? (
+              <label className="flex flex-col items-center justify-center gap-3 border-2 border-dashed rounded-xl p-10 cursor-pointer hover:bg-slate-50">
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={handleFileChange}
+                />
+                <span className="text-sm text-slate-600">PNG, JPG, or WEBP</span>
+                <span className="text-xs text-slate-500">Click to choose file</span>
+              </label>
+            ) : (
+              <div className="flex items-center justify-between">
+                <div className="text-sm">
+                  <p className="font-medium">{file?.name}</p>
+                  {imgNatural && (
+                    <p className="text-slate-500">
+                      Source: {imgNatural.w}×{imgNatural.h} px
+                    </p>
+                  )}
+                </div>
+                <button onClick={reset} className="px-3 py-1.5 text-sm rounded-lg bg-slate-100 hover:bg-slate-200">
+                  Remove
+                </button>
+              </div>
+            )}
+
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Output Quality</label>
+                <div className="flex gap-2 flex-wrap">
+                  {Object.keys(RES_MAP).map((k) => (
+                    <button
+                      key={k}
+                      onClick={() => setSelectedK(k as keyof typeof RES_MAP)}
+                      className={`px-3 py-1.5 rounded-lg border text-sm ${
+                        selectedK === k ? "bg-slate-900 text-white border-slate-900" : "bg-white text-slate-800 border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-600 mb-1">Format</label>
+                <select
+                  value={format}
+                  onChange={(e) => setFormat(e.target.value as any)}
+                  className="w-full rounded-lg border-slate-300"
+                >
+                  <option value="png">PNG (lossless)</option>
+                  <option value="jpeg">JPG (compressed)</option>
+                  <option value="webp">WEBP (modern)</option>
+                </select>
+              </div>
+
+              {(format === "jpeg" || format === "webp") && (
+                <div className="col-span-2">
+                  <label className="block text-xs text-slate-600 mb-1">Compression Quality: {Math.round(jpegQuality * 100)}%</label>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1}
+                    step={0.01}
+                    value={jpegQuality}
+                    onChange={(e) => setJpegQuality(parseFloat(e.target.value))}
+                    className="w-full"
+                  />
+                </div>
+              )}
+
+              <div className="col-span-2 flex items-center gap-3">
+                <input
+                  id="toggle-upscale"
+                  type="checkbox"
+                  checked={preventUpscale}
+                  onChange={(e) => setPreventUpscale(e.target.checked)}
+                />
+                <label htmlFor="toggle-upscale" className="text-sm">Don't upscale if the original is smaller</label>
+              </div>
+
+              <div className="col-span-2 grid grid-cols-2 gap-3 items-end">
+                <div>
+                  <label className="block text-xs text-slate-600 mb-1">Background</label>
+                  <div className="flex items-center gap-3">
+                    <input type="color" value={bgColor} onChange={(e) => setBgColor(e.target.value)} />
+                    <span className="text-xs text-slate-600">Pick color</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <input
+                    id="toggle-transparent"
+                    type="checkbox"
+                    checked={transparentBG}
+                    onChange={(e) => setTransparentBG(e.target.checked)}
+                    disabled={format === "jpeg"}
+                  />
+                  <label htmlFor="toggle-transparent" className="text-sm">
+                    Transparent background {format === "jpeg" && <span className="text-xs text-slate-500">(not supported for JPG)</span>}
+                  </label>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Preview */}
+          <section className="bg-white rounded-2xl shadow p-5">
+            <h2 className="font-medium mb-3">2) Preview</h2>
+            <div className="aspect-video bg-slate-100 rounded-xl flex items-center justify-center overflow-hidden">
+              {imgURL ? (
+                <canvas ref={previewCanvasRef} className="max-h-[420px] max-w-full" />
+              ) : (
+                <div className="text-slate-400 text-sm">Upload an image to preview</div>
+              )}
+            </div>
+
+            <div className="mt-4 text-sm text-slate-600 grid grid-cols-2 gap-2">
+              <div>
+                <span className="text-slate-500">Target size: </span>
+                {targetDims ? (
+                  <span>
+                    {targetDims.w}×{targetDims.h} px
+                    {preventUpscale && targetDims.scale === 1 && (
+                      <span className="text-amber-600"> (no upscaling)</span>
+                    )}
+                  </span>
+                ) : (
+                  <span>—</span>
+                )}
+              </div>
+              <div>
+                <span className="text-slate-500">Output: </span>
+                <span>{selectedK} • {format.toUpperCase()}</span>
+              </div>
+            </div>
+
+            <div className="mt-5 flex gap-3">
+              <button
+                onClick={handleDownload}
+                disabled={!imgURL}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white disabled:opacity-40"
+              >
+                Download
+              </button>
+              <a
+                href={imgURL ?? "#"}
+                target="_blank"
+                className={`px-4 py-2 rounded-xl border ${imgURL ? "border-slate-300 hover:bg-slate-50" : "border-slate-200 text-slate-300 pointer-events-none"}`}
+                rel="noreferrer"
+              >
+                View Original
+              </a>
+            </div>
+          </section>
+        </div>
+
+        {/* Help */}
+        <section className="mt-6 bg-white rounded-2xl shadow p-5">
+          <h2 className="font-medium mb-3">How it works</h2>
+          <ul className="list-disc pl-6 text-sm text-slate-700 space-y-2">
+            <li><strong>1K/2K/3K/4K</strong> sets the long edge to 1024/2048/3072/4096 pixels while keeping aspect ratio.</li>
+            <li><strong>PNG</strong> is lossless and supports transparent background. <strong>JPG</strong> and <strong>WEBP</strong> use compression with adjustable quality.</li>
+            <li>Enable <strong>Don't upscale</strong> if you want to keep original size when it's smaller than the selected quality.</li>
+            <li>Use a clean, high‑resolution source for best jewellery detail (reflections, facets, stones).</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  );
+}
